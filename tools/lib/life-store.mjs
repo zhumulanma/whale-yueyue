@@ -10,6 +10,7 @@ import {recallEligibility,rankMemories} from './memory-lifecycle.mjs'
 import {formationFreshness,attachCognition,observeEvent,cognitiveState,changeRevision,cognitionIndexes} from './cognition.mjs'
 import {LEGACY_NAMES,legacyRecall,legacySource} from './legacy-memory.mjs'
 import {atomicWriteJson as atomic,createLifePersistence} from './life-persistence.mjs'
+import {readLifeLedger,writeLifeLedger,lifeLedgerStatus} from './life-ledger.mjs'
 import {archiveDigest,archiveLifeState} from './life-archive.mjs'
 export {archiveDigest} from './life-archive.mjs'
 import fs from 'node:fs'
@@ -30,12 +31,60 @@ export const fingerprint = text => crypto.createHash('sha256').update(String(tex
 const id = () => crypto.randomUUID()
 const str=(v,n=4000)=>String(v??'').slice(0,n)
 const date=at=>new Date(at).toLocaleDateString('sv-SE')
-export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName='',config=LIFE_DEFAULTS,fullConfig=null,now=Date.now}={}) {
+export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName='',config=LIFE_DEFAULTS,fullConfig=null,ledgerMode=null,now=Date.now}={}) {
   const cfg=lifeConfig(config)
   const dir=path.join(dshHome,'whale-life',fingerprint(account+'|'+owner).slice(0,24)),file=path.join(dir,'state.json')
   const checkpointFile=path.join(dir,'checkpoint.json')
   const validate=s=>{if(s.version!==1||!Number.isInteger(s.revision)||!['events','memories','proposals','drafts','agenda','leases','archives'].every(k=>Array.isArray(s[k]))||!s.threads||!s.pending||!s.settings)throw Error('schema');validateDynamicState(s);validateRelations(s);validateAffect(s.affect);validateDiary(s.settings.diary);return s}
-  const {checkpoint,read}=createLifePersistence({account,owner,file,checkpointFile,validate,digest})
+  const {read:readCheckpoint}=createLifePersistence({account,owner,file,checkpointFile,validate,digest})
+  // 存储模式由顶层配置 lifeStore.mode 决定：legacy（整本 JSON）/ dual（双读+镜像）/ new（SQLite 权威读）。
+  // 运行中的旧进程不认这个键，继续写 checkpoint；新模式读时按 revision 追平，所以可以热切换。
+  const storeMode=()=>{
+    if(ledgerMode!==null&&ledgerMode!==undefined)return String(ledgerMode)
+    const full=typeof fullConfig==='function'?fullConfig():fullConfig
+    const mode=full?.lifeStore?.mode
+    return mode===undefined||mode===null||mode===''?'legacy':String(mode)
+  }
+  const hasIdentity=()=>!!(String(account).trim()&&String(owner).trim())
+  const envelope=s=>({schema:1,account,owner,digest:digest(s),state:s})
+  const ledgerOptions=()=>({account,owner})
+  function read(){
+    const mode=storeMode()
+    if(mode==='legacy'||!hasIdentity())return readCheckpoint()
+    if(mode!=='dual'&&mode!=='new')throw Error('lifeStore.mode 无效（仅 legacy / dual / new）：'+mode)
+    if(mode==='dual'){
+      const primary=readCheckpoint()
+      let mirror
+      try{mirror=readLifeLedger(dir,ledgerOptions())}
+      catch(e){
+        try{writeLifeLedger(dir,primary,{...ledgerOptions(),force:true});return primary}
+        catch(writeError){throw Error('life 双读：SQLite 镜像损坏且无法重建：'+e.message+'；'+writeError.message)}
+      }
+      if(!mirror||mirror.revision<primary.revision){writeLifeLedger(dir,primary,ledgerOptions());return primary}
+      if(mirror.revision>primary.revision)throw Error('life 双读漂移：SQLite 账本 revision '+mirror.revision+' 超前于 checkpoint '+primary.revision)
+      if(digest(mirror)!==digest(primary))throw Error('life 双读漂移：SQLite 账本与 checkpoint 在 revision '+primary.revision+' 内容不一致')
+      return primary
+    }
+    // new：SQLite 是权威读；checkpoint/state.json 只是兼容投影（旧进程仍可能读 checkpoint）。
+    let mirror=null,mirrorError=null
+    try{mirror=readLifeLedger(dir,ledgerOptions())}catch(e){mirrorError=e}
+    let primary=null,projectionError=null
+    try{primary=readCheckpoint()}catch(e){projectionError=e}
+    if(mirror){
+      validate(mirror)
+      if(!primary||mirror.revision>primary.revision){
+        try{atomic(checkpointFile,envelope(mirror));atomic(file,mirror)}catch(e){/* 兼容投影修复失败不阻断权威读 */}
+        return mirror
+      }
+      if(primary.revision>mirror.revision){writeLifeLedger(dir,primary,ledgerOptions());return primary}
+      if(digest(mirror)!==digest(primary))throw Error('life 切读漂移：SQLite 账本与 checkpoint 在 revision '+mirror.revision+' 内容不一致')
+      return mirror
+    }
+    if(mirrorError)throw mirrorError
+    if(projectionError)throw projectionError
+    if(primary){writeLifeLedger(dir,primary,ledgerOptions());return primary}
+    return primary
+  }
   const event=(s,kind,data={})=>{
     const e={id:id(),at:now(),kind,...data};s.events.push(e);observeEvent(s,e);if(cfg.enabled&&!cfg.paused)observeRelations(s,e,cfg.dynamicMemory);return e
   }
@@ -78,7 +127,18 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
         return afterCommit?afterCommit(value):value
       }
       s.revision++;s.settings.checkpointSchema=1
-      await persist(checkpointFile,{schema:1,account,owner,digest:digest(s),state:s})
+      const mode=storeMode()
+      if(mode==='new'){
+        // SQLite 先落盘：失败则还没写 checkpoint，调用方看到未提交；成功后 checkpoint 即使失败也以账本为准。
+        writeLifeLedger(dir,s,ledgerOptions())
+        await persist(checkpointFile,envelope(s))
+        try{await persist(file,s)}catch(e){if(!projectionOptional)throw e}
+        return afterCommit?afterCommit(value):value
+      }
+      await persist(checkpointFile,envelope(s))
+      if(mode==='dual'){
+        try{writeLifeLedger(dir,s,ledgerOptions())}catch(e){if(!projectionOptional)throw e}
+      }
       try{await persist(file,s)}catch(e){if(!projectionOptional)throw e}
       return afterCommit?afterCommit(value):value
     }
@@ -181,8 +241,9 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
   }
   const api={dir,file,read,tx,now,formationFreshness:s=>formationFreshness(s,cfg,now()),policy:cfg,identity:{owner:{mid:String(owner),name:String(ownerName)}},
     sources(ids){return sources(read(),ids)},
-    checkpointStatus(){const s=checkpoint();return {schema:1,revision:s.revision,digest:digest(s),archives:s.archives.length}},
-    replayCheck(){const s=checkpoint();for(const a of s.archives){if(archiveDigest(fs.readFileSync(path.join(dir,'archive',path.basename(a.name)),'utf8'))!==a.digest)throw Error('归档校验失败')}return {ok:true,revision:s.revision,memories:s.memories.length,pending:Object.keys(s.pending).length,networkEffects:0}},
+    ledgerStatus(){return {...lifeLedgerStatus(dir,ledgerOptions()),mode:storeMode()}},
+    checkpointStatus(){const s=read();return {schema:1,revision:s.revision,digest:digest(s),archives:s.archives.length}},
+    replayCheck(){const s=read();for(const a of s.archives){if(archiveDigest(fs.readFileSync(path.join(dir,'archive',path.basename(a.name)),'utf8'))!==a.digest)throw Error('归档校验失败')}return {ok:true,revision:s.revision,memories:s.memories.length,pending:Object.keys(s.pending).length,networkEffects:0}},
     async record(kind,data={},dedupKey=''){
       const current=typeof fullConfig==='function'?fullConfig():fullConfig;if(kind==='diary'&&(!cfg.enabled||cfg.paused||current?.life?.enabled===false||current?.life?.paused||current?.diary?.enabled===false||read().settings.paused))return {status:'disabled'}
       if(!['received','observed','reflection','diary','video-read','activity-result'].includes(kind))throw Error('该事件只能由发送或控制工具写入')

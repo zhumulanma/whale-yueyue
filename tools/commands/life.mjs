@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 import { lifeStore } from '../lib/life-runtime.mjs'
 import { config } from '../lib/config.mjs'
 import { lifeConfig } from '../lib/life-config.mjs'
+import { writeLifeLedger } from '../lib/life-ledger.mjs'
+import { digest } from '../lib/memory-context.mjs'
 import {sessionAudit,cleanupSessions} from '../lib/session-maintenance.mjs'
 import { expressionPrompt,prepareExpression,editExpression,finalizeExpression } from '../lib/expression.mjs'
 
@@ -36,6 +38,20 @@ try{
   else if(cmd==='rules')json(HARD_RULE_IDS)
   else if(cmd==='check'){const i=input(arg),result=checkHard(i.text,i.scene,lifeConfig(config().life));json(result);if(!result.ok)process.exitCode=2}
   else if(cmd==='diary-status')json(store.diaryStatus())
+  else if(cmd==='ledger-status')json(store.ledgerStatus())
+  else if(cmd==='ledger-verify'){
+    const state=store.read(),ledger=store.ledgerStatus()
+    const ok=!!ledger.exists&&ledger.revision===state.revision&&ledger.digest===digest(state)
+    json({ok,mode:ledger.mode,stateRevision:state.revision,ledgerRevision:ledger.revision??null,digestMatch:ledger.digest===digest(state),tables:ledger.tables?Object.keys(ledger.tables).length:0})
+    if(!ok)process.exitCode=2
+  }
+  else if(cmd==='ledger-rebuild'){
+    const fresh=config({fresh:true}),fromCheckpoint=arg==='--from-checkpoint'
+    const source=fromCheckpoint?lifeStore(fresh,{ledgerMode:'legacy'}):store
+    const state=source.read()
+    writeLifeLedger(store.dir,state,{account:String(fresh.self?.mid??''),owner:String(fresh.owner?.mid??''),force:true})
+    json({ok:true,source:fromCheckpoint?'checkpoint':'authoritative',...store.ledgerStatus()})
+  }
   else if(cmd==='diary-render')json(await store.renderDiary())
   else if(cmd==='affect-status')json(store.affectStatus())
   else if(cmd==='affect-explain')json(store.affectExplain())
@@ -102,5 +118,5 @@ try{
   else if(cmd==='prepare')json(await prepareExpression(store,input(arg)))
   else if(cmd==='revise')json(await editExpression(store,arg,fs.readFileSync(rest[0],'utf8')))
   else if(cmd==='finalize'||cmd==='discard')json(await finalizeExpression(store,arg,{discard:cmd==='discard'}))
-  else console.log('life: bind-legacy <file> [--public] | observe <json> [--origin=legacy-unverified] | dynamic-status | memory-migrate [--apply] | memory-catalog-preview <json> [scene] | memory-history-preview <json> [scene] | memory-catalog <json-with-taskId> [scene] | memory-history <json> [scene] | memory-fetch <json> [scene] | memory-explain <id> [scene] | learning-status | traces | decision <json> | maintain | induce-submit <jobId> <token> <json> | induce-review <jobId> <token> <json> | context-explain [query] [scene] | recall <query> [scene] | source <id> [scene] | legacy-recall <query.json> [scene] | legacy-source <ref.json> [scene] | rebuild | replay-check | consolidate <json> | migrate [--dry-run|--apply] | status | references <视频来源事件ID> [intent] | rules | check <json> | migrate | compare <json> | context [query] [scene] | search <query> [--archives] | propose <json> | reflect <json> | diary <json> | archive | export | close <thread> [reason] | agenda-add <text> | agenda-done <id> <result> | activity-read <lease> <feed|debrief|comments|search> [args] | activity-end <lease> | expression-plan <scene> | prepare <json> | revise <id> <text-file> | finalize <id> | discard <id>\n提案接受、撤销、线程恢复、不确定发送核查在设置页完成。')
+  else console.log('life: bind-legacy <file> [--public] | observe <json> [--origin=legacy-unverified] | dynamic-status | memory-migrate [--apply] | memory-catalog-preview <json> [scene] | memory-history-preview <json> [scene] | memory-catalog <json-with-taskId> [scene] | memory-history <json> [scene] | memory-fetch <json> [scene] | memory-explain <id> [scene] | learning-status | traces | decision <json> | maintain | induce-submit <jobId> <token> <json> | induce-review <jobId> <token> <json> | context-explain [query] [scene] | recall <query> [scene] | source <id> [scene] | legacy-recall <query.json> [scene] | legacy-source <ref.json> [scene] | rebuild | replay-check | consolidate <json> | migrate [--dry-run|--apply] | status | references <视频来源事件ID> [intent] | ledger-status | ledger-verify | ledger-rebuild [--from-checkpoint] | rules | check <json> | migrate | compare <json> | context [query] [scene] | search <query> [--archives] | propose <json> | reflect <json> | diary <json> | archive | export | close <thread> [reason] | agenda-add <text> | agenda-done <id> <result> | activity-read <lease> <feed|debrief|comments|search> [args] | activity-end <lease> | expression-plan <scene> | prepare <json> | revise <id> <text-file> | finalize <id> | discard <id>\n提案接受、撤销、线程恢复、不确定发送核查在设置页完成。')
 }catch(e){console.error(e.message);process.exitCode=2}
