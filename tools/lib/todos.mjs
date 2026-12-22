@@ -71,15 +71,20 @@ export function listTodos({ includeDone = false, assignee = null, status = null 
   if (assignee) items = items.filter(t => t.assignee === assignee)
   return items
 }
-export function dueTodos(role, now = Date.now()) {
+// 2026-12-22：每日一次批量醒。dueBatch 不看 wokeAt ——
+// 只要还没做完（open/started）且已到期，第二天那一次醒里还会带上它；
+// dueTodos 保留旧语义（wokeAt 置位后不再返回），给旧调用方/测试用。
+export function dueBatch(role, now = Date.now(), dueBy = now) {
   return load().items.filter(t => {
     if (t.assignee !== role) return false
     if (!['open', 'started'].includes(t.status)) return false
-    if (t.wokeAt) return false
     if (t.startAt && Number(t.startAt) > now) return false
     const due = parseDue(t.due)
-    return due !== null && due <= now
+    return due !== null && due <= dueBy
   })
+}
+export function dueTodos(role, now = Date.now()) {
+  return dueBatch(role, now).filter(t => !t.wokeAt)
 }
 export function addTodo(text, { due = null, source = 'manual', goal = '', task = '', startAt = null, assignee = 'eyes', priority = 'normal', createdBy = null, status = 'open' } = {}) {
   const t = String(text ?? '').trim()
