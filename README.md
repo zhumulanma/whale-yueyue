@@ -501,4 +501,3 @@ node --unhandled-rejections=strict scripts/check-release.mjs <新release.zip>
 ## License
 
 MIT。见 [LICENSE](LICENSE) 与 [NOTICE.md](NOTICE.md)。
-# whale-yueyue
