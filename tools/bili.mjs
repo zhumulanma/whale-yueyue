@@ -15,6 +15,7 @@ const map = {
   shelf: ['commands/shelf.mjs', '窗台：精选帧转正 / 自我预约 / 改期划掉结案 / 查看（shelf save-frame|appoint|snooze|drop|done|list）'],
   footprints: ['commands/footprints.mjs', '她的足迹：近 N 天看片/评论/日记/窗台（--json|--today|--todo|--write）'],
   todos: ['commands/todos.mjs', '待办单一来源：list [--all] / add \"<内容>\" [--due] / done <id> / reopen <id> / clear'],
+  roles: ['commands/roles.mjs', '四部位巡检（只读）：status [--json] / audit [--since 24h] [--json]'],
   life: ['commands/life.mjs', 'pause / resume；记忆、偏好提案、线程、草稿、归档与自主活动'],
   expression: ['commands/life.mjs', 'expression-plan / prepare / revise / finalize / discard'],
   traffic: ['commands/traffic.mjs', '请求保护状态 / 人工核查后恢复'],
