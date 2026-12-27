@@ -24,7 +24,7 @@ import { dshPath, configPath } from './paths.mjs'
 export { configPath } from './paths.mjs'
 
 // 监听默认值只此一份：插件、CLI、调度器都从这里取（第 8 项）
-export const LISTEN_DEFAULTS = Object.freeze({ onlyOwner: false, comment: false, commentIntervalSec: 60, scope: 'both', oncePerPerson: true, allDay: false, dm: true, dmIntervalSec: 60 });
+export const LISTEN_DEFAULTS = Object.freeze({ onlyOwner: false, comment: false, commentIntervalSec: 60, scope: 'both', oncePerPerson: true, dm: true, dmIntervalSec: 60 });
 
 /** 中性默认值：不含任何作者的个人信息，换个人也能跑。 */
 export const DEFAULTS = {
@@ -61,7 +61,8 @@ export const DEFAULTS = {
 }
 
 export function withoutRetiredListening(cfg){
- const listen={...cfg.listen};for(const key of ['live','liveRoom','liveScope'])delete listen[key]
+ // 2026-12-27：allDay 退场——耳朵与眼睛共用同一套时间窗口，不能再全天旁路。
+ const listen={...cfg.listen};for(const key of ['live','liveRoom','liveScope','allDay'])delete listen[key]
  return {...cfg,listen}
 }
 

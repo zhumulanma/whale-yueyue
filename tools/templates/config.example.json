@@ -54,7 +54,6 @@
     "commentIntervalSec": 60,
     "scope": "both",
     "oncePerPerson": true,
-    "allDay": false,
     "dm": true,
     "dmIntervalSec": 60
   },

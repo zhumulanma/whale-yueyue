@@ -29,12 +29,11 @@ const get = (k, d) => {
   const i = args.indexOf('--' + k)
   return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : d
 }
-// 守多久 —— 2026-10-18 接线（主人定：设置页那个「全天（我睡着时也回）」开关要真生效 ✓）
-//   ① listen.allDay = true → 0（一直守，直到有新回复 / 被叫停）
-//   ② 否则 → 守到**当前作息窗口结束**（最少 10 分钟）；不在任何窗口里 → 退回 180 分钟
+// 守多久 —— 2026-12-27 跟随眼睛与耳朵共用的 night.windows / weekendWindows：
+//   守到**当前共用窗口结束**（最少 10 分钟）；不在任何窗口里 → 退回 180 分钟。
+//   旧的「全天监听」旁路已退役，不再让耳朵绕开共用窗口。
 function defaultMinutes() {
-  const cfg = config(), L = cfg.listen ?? {}
-  if (L.allDay) return 0
+  const cfg = config()
   const now = Date.now()
   const active = occurrences(cfg.night ?? {}, now).find(w => w.startsAt <= now && w.endsAt > now)
   return active ? Math.max(10, Math.ceil((active.endsAt - now) / 60000)) : 180
