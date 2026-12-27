@@ -2,6 +2,7 @@ import {diagnose} from './diagnostics.mjs'
 import {config} from './config.mjs'
 import {lifeStore} from './life-runtime.mjs'
 import {shareSilence} from './affect-state.mjs'
+import {dayKind} from './day-kind.mjs'
 // All comparisons use absolute local-calendar timestamps, including midnight/DST.
 export {localDay as dayOf} from './local-date.mjs'
 import {localDay as dayOf} from './local-date.mjs'
@@ -19,23 +20,30 @@ const parse = (s) => {
 }
 // 一个窗口坏掉不该拖停其它窗口：逐条校验，坏的跳过并留下可读的诊断。
 export function windowIssues(cfg = {}) {
-  const list = Array.isArray(cfg.windows) ? cfg.windows : []
   const issues = []
-  list.forEach((w, index) => {
-    const at = `第 ${index + 1} 个窗口`
-    if (!w || typeof w !== 'object') { issues.push({ index, at, field: 'window', message: at + '不是对象' }); return }
-    for (const field of ['start', 'end']) {
-      const raw = w[field]
-      if (raw === undefined || raw === null || String(raw).trim() === '') {
-        issues.push({ index, at, field, message: `${at}缺少${field === 'start' ? '开始' : '结束'}时间` }); continue
+  for (const [group, prefix] of [['windows', ''], ['weekendWindows', '周末']]) {
+    const list = Array.isArray(cfg[group]) ? cfg[group] : []
+    list.forEach((w, index) => {
+      const at = `${prefix}第 ${index + 1} 个窗口`
+      if (!w || typeof w !== 'object') { issues.push({ group, index, at, field: 'window', message: at + '不是对象' }); return }
+      for (const field of ['start', 'end']) {
+        const raw = w[field]
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+          issues.push({ group, index, at, field, message: `${at}缺少${field === 'start' ? '开始' : '结束'}时间` }); continue
+        }
+        try { parse(String(raw).trim()) } catch (e) { issues.push({ group, index, at, field, message: `${at}的${field === 'start' ? '开始' : '结束'}时间无效：${raw}` }) }
       }
-      try { parse(String(raw).trim()) } catch (e) { issues.push({ index, at, field, message: `${at}的${field === 'start' ? '开始' : '结束'}时间无效：${raw}` }) }
-    }
-  })
+    })
+  }
   return issues
 }
-export function windowsOf(cfg) {
-  const list = Array.isArray(cfg.windows) ? cfg.windows : [{ start: cfg.windowStart ?? '20:00', end: cfg.windowEnd ?? '24:00', wakes: cfg.maxWakesPerDay ?? 1 }]
+// 旧 night.windows 继续每天生效；周末只有显式给了非空 weekendWindows 才覆盖。
+// 空数组/未配都回退工作日，避免升级后周末突然不醒。
+export function windowsOf(cfg, now = Date.now()) {
+  const legacy = () => [{ start: cfg.windowStart ?? '20:00', end: cfg.windowEnd ?? '24:00', wakes: cfg.maxWakesPerDay ?? 1 }]
+  const base = Array.isArray(cfg.windows) ? cfg.windows : legacy()
+  const override = Array.isArray(cfg.weekendWindows) && cfg.weekendWindows.length > 0 ? cfg.weekendWindows : null
+  const list = dayKind(now) === 'weekend' && override ? override : base
   const out = []
   list.forEach(w => {
     // 坏窗口跳过而不是抛错 —— 历史配置里的一条残缺记录不该让整晚都不醒。
@@ -47,17 +55,21 @@ export function windowsOf(cfg) {
   })
   return out
 }
-export const maxWakes = cfg => Math.min(12, windowsOf(cfg).reduce((n, w) => n + w.wakes, 0))
+export const maxWakes = (cfg, now = Date.now()) => Math.min(12, windowsOf(cfg, now).reduce((n, w) => n + w.wakes, 0))
 export function occurrences(cfg, now = Date.now()) {
-  const today = dayOf(now), yesterday = new Date(`${today}T00:00:00`)
-  yesterday.setDate(yesterday.getDate() - 1)
-  return windowsOf(cfg).flatMap(w => (w.wrap ? [dayOf(yesterday), today] : [today]).map(day => ({
+  const today = dayOf(now), todayDate = new Date(`${today}T00:00:00`)
+  const yesterdayDate = new Date(todayDate)
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1)
+  const yesterday = dayOf(yesterdayDate)
+  // 每个窗口按它「开始的那天」取作息组，周五深夜跨到周六的窗口不会误用周末组。
+  return [yesterday, today].flatMap(day => windowsOf(cfg, stamp(day, 12 * 60)).map(w => ({
     ...w, key: `${day}|${w.label}`, startsAt: stamp(day, w.start), endsAt: stamp(day, w.end),
   }))).filter(w => w.endsAt > now)
 }
 export const inWindow = (cfg, now = Date.now()) => occurrences(cfg, now).some(w => w.startsAt <= now)
 
-// Keep history by dated window occurrence. A configuration save must not erase it.
+// Keep history by the dated window occurrence (start date + label). A configuration save must not erase it,
+// and the date part must stay the window's start date so a Friday window reaching Saturday keeps its quota.
 export function historyOf(state = {}, now = Date.now()) {
   const usedCount = { ...(state.usedCount ?? {}) }
   const skippedWindows = new Set(state.skippedWindows ?? [])
@@ -86,7 +98,7 @@ export function makePlan(cfg, state = {}, now = Date.now(), random = Math.random
   if (isPending(state, now)) return state
   const history = historyOf(state, now)
   const done = reason => ({ ...history, action: 'done', done: true, reason })
-  if (history.wakes >= maxWakes(cfg)) return done('今天醒来次数已用完（或所有窗口为零次）')
+  if (history.wakes >= maxWakes(cfg, now)) return done('今天醒来次数已用完（或所有窗口为零次）')
   // 2026-10-22：去掉 skippedWindows 过滤 —— 只看"这个窗口还剩几次机会"✓
   //   （黑名单会让"跳过一次"= 整段作废，太狠了 ✗）
   const pool = occurrences(cfg, now).filter(w => w.wakes > (history.usedCount[w.key] ?? 0))

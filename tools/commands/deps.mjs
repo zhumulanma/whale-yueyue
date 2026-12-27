@@ -14,6 +14,7 @@ import { readSchedulerHealth } from '../../lib/scheduler-health.js'
 import path from 'node:path'
 import { ffmpegInfo } from '../lib/ffmpeg.mjs'
 import { apiState } from '../lib/bili-api.mjs'
+import { maxWakes } from '../lib/night-plan.mjs'
 
 const cred = path.join(HOME, '.bili-ai', 'credentials.json')
 const asJson = process.argv.includes('--json')
@@ -114,13 +115,14 @@ try {
   const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'))
   const night = cfg.night ?? {}
   const windows = Array.isArray(night.windows) ? night.windows : []
-  const maxW = Number(night.maxWakesPerDay ?? 1) || 1
+  const now = Date.now()
+  // 工作日/周末可能两套窗口：按今天该用的那一组算上限。
+  const maxW = maxWakes(night, now)
   if (!windows.length) {
     items.push({ name: '生物钟', ok: false, detail: '配置里没有任何作息窗口 → 永远不醒 ✗', fix: '设置页「作息」加一个窗口（例如 20:00–24:00，醒 1 次）' })
   } else {
     let st = null
     try { st = JSON.parse(fs.readFileSync(statePath, 'utf8')) } catch {}
-    const now = Date.now()
     const woke = Number(st?.wakes ?? 0)
     const atMs = Number(st?.atMs ?? 0)
     const action = String(st?.action ?? '')

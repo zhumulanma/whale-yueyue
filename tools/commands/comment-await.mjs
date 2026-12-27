@@ -20,6 +20,7 @@ import { HOME } from '../lib/paths.mjs'
 // 退出码: 0 = 有命中 / 3 = 守到超时没命中 / 1 = 出错
 import fs from 'node:fs'
 import { config } from '../lib/config.mjs'
+import { occurrences } from '../lib/night-plan.mjs'
 import path from 'node:path'
 import { makeHeaders, pullFeed, resolveLatestReply, ME, OWNER } from '../lib/msgfeed.mjs'
 
@@ -32,21 +33,11 @@ const get = (k, d) => {
 //   ① listen.allDay = true → 0（一直守，直到有新回复 / 被叫停）
 //   ② 否则 → 守到**当前作息窗口结束**（最少 10 分钟）；不在任何窗口里 → 退回 180 分钟
 function defaultMinutes() {
-  const L = config().listen ?? {}
+  const cfg = config(), L = cfg.listen ?? {}
   if (L.allDay) return 0
-  const wins = Array.isArray(config().night?.windows) && config().night.windows.length
-    ? config().night.windows
-    : [{ start: '20:00', end: '24:00' }]
-  const now = new Date()
-  const nowMin = now.getHours() * 60 + now.getMinutes()
-  for (const w of wins) {
-    const [sh, sm] = String(w.start ?? '20:00').split(':').map(Number)
-    const [eh, em] = String(w.end ?? '24:00').split(':').map(Number)
-    const s = (sh === 24 ? 1440 : sh * 60) + (sm || 0)
-    const e = (eh === 24 ? 1440 : eh * 60) + (em || 0)
-    if (nowMin >= s && nowMin < e) return Math.max(10, e - nowMin)
-  }
-  return 180
+  const now = Date.now()
+  const active = occurrences(cfg.night ?? {}, now).find(w => w.startsAt <= now && w.endsAt > now)
+  return active ? Math.max(10, Math.ceil((active.endsAt - now) / 60000)) : 180
 }
 const MINUTES = Number(get('minutes', String(defaultMinutes())))
 // 设置页的「倾听间隔」真的生效（2026-10-18 修，Kimi 评审：以前配置写了没人读 ✗）
