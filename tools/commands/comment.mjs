@@ -30,6 +30,7 @@ import { config } from '../lib/config.mjs'
 import { notifyEnabled } from '../lib/dm-text.mjs'
 import { validateShare } from '../lib/share-policy.mjs'
 import { NODE_EXE } from '../lib/nodebin.mjs'   // 2026-10-21：别用 process.execPath（Electron 里它是主程序 ✗）
+import { readCircuit, writeCircuit, expireCircuit, circuitOpen, circuitMessage, recordVisibilityLocally, markNotice, noticeText, CIRCUIT_EXIT } from '../lib/comment-circuit.mjs'
 
 // ── 限额闸（B 档「限额自主」的代码强制部分，2026-10-14 主人选 B 档）────────────────
 // 语义：闸门**只管自主发言**（带 --auto，即"她自己决定说的"）；主人当场授权的发言不拦 ✓
@@ -110,6 +111,27 @@ const type = String(args.get('type') ?? '1')
 const refererArg = args.get('referer') ? String(args.get('referer')) : ''
 const dry = args.get('dry') === true || args.has('dry')
 const go = args.get('go') === true || args.has('go')
+
+// 2026-12-29（4bb377）：评论可见性熔断。只拦真正的发送（--go）；--dry 仍打印提示、--check 仍只读预检，均不写状态。
+// 熔断状态独立于 life.publicComment / life.paused，不改用户配置；24h 到期自动恢复（过期状态由 writeCircuit 落盘）。
+let circuitDir = null
+function ensureCircuitExpired(persist = true) {
+  if (!circuitDir) { try { circuitDir = lifeStore().dir } catch { circuitDir = null } }
+  if (!circuitDir) return null
+  const raw = readCircuit(circuitDir)
+  const exp = expireCircuit(raw)
+  if (!exp.changed) return exp.state
+  return persist ? writeCircuit(circuitDir, exp.state) : exp.state
+}
+// --check 完全只读；--dry 只提示不落盘；只有 --go 才持久化到期恢复。
+const circuitStateNow = (go || dry) ? ensureCircuitExpired(go) : null
+if (go && circuitStateNow && circuitOpen(circuitStateNow)) {
+  console.error(circuitMessage(circuitStateNow))
+  process.exit(CIRCUIT_EXIT)
+}
+if (dry && circuitStateNow && circuitOpen(circuitStateNow)) {
+  console.log('[熔断提示] ' + circuitMessage(circuitStateNow))
+}
 
 // 2026-10-22：--check 只读预检 —— 回答「这条回复到底能不能发」✗ 不发文、不占额度
 //   动机：她撞过几次 fail-closed 之后就开始凭记忆说「又被拒了」✗
@@ -359,18 +381,42 @@ if (PIC) {
 
 // 判重（--once-per-person）已在入口处检查，这里直接发
 console.log('\n[go] 发送中…')
-const res = await fetch(url, {
-  dispatch:invoke=>lifeGuard.store.dispatch(lifeGuard.token,invoke),
-  method: 'POST',
-  headers: {
-    'user-agent': UA,
-    referer,
-    origin: 'https://www.bilibili.com',
-    'content-type': 'application/x-www-form-urlencoded',
-    cookie: cookieHeader,
-  },
-  body,
-})
+let res
+try {
+  res = await fetch(url, {
+    dispatch:invoke=>lifeGuard.store.dispatch(lifeGuard.token,invoke),
+    method: 'POST',
+    headers: {
+      'user-agent': UA,
+      referer,
+      origin: 'https://www.bilibili.com',
+      'content-type': 'application/x-www-form-urlencoded',
+      cookie: cookieHeader,
+    },
+    body,
+  })
+} catch (e) {
+  // 2026-12-29（9b2aaa）：traffic 的写冷却/预算/重复/人工处理等本地闸门在真正调用 invoke 之前就抛错，
+  // 此时请求根本没发出去，life 预留却已停在 prepared → 后续报「目标有未确认发送」。
+  // 只有 pending 仍是 prepared 才可确认 not-sent；若已进入 dispatching/uncertain（可能已发出）绝不能清。
+  let released = false, pendingAfter = null
+  try {
+    const pending = lifeGuard.store.read().pending?.[lifeGuard.token]
+    if (pending?.phase === 'prepared') {
+      await lifeGuard.store.settle(lifeGuard.token, { status: 'not-sent', verified: true })
+      released = true
+    }
+    pendingAfter = lifeGuard.store.read().pending?.[lifeGuard.token]
+  } catch (cleanupErr) {
+    console.error('[comment] 发送前被拦，释放未发出占位失败：' + String(cleanupErr.message ?? cleanupErr).slice(0, 160) + '；占位仍在，请先核查再重试')
+  }
+  if (released) {
+    console.error('[comment] 本条未发出（本地闸门拦截，已撤销预占位，可稍后重试）：' + String(e.message ?? e).slice(0, 300))
+  } else {
+    console.error('[comment] 发送结果未知，不能当作未发送：' + String(e.message ?? e).slice(0, 260) + '；保留发送占位，请先回读核查，不要直接重发')
+  }
+  process.exit(6)
+}
 const out = await exactJson(res).catch(() => ({ message: '评论响应不是有效 JSON，请回读核查，不要直接重发' }))
 console.log(`  HTTP ${res.status}`)
 console.log(`  code=${out.code} message=${out.message ?? ''}`)
@@ -411,6 +457,25 @@ if (out.code === 0) {
   const visibility=await verifyCommentVisibility({oid:String(oid),type,root:root||'',rpid:String(rpid),referer,headers:{'user-agent':UA,referer,cookie:cookieHeader},seconds:lifeConfig(config().life).commentVerifySeconds})
   console.log('[回读] '+visibility.message)
   try{await lifeGuard.store.recordVisibility(String(rpid),visibility)}catch(e){console.log('[回读记录] '+e.message+'；发送成功状态保留，不要重发')}
+  // 2026-12-29（4bb377）：把回读结果并入评论熔断账本；连续不可见到阈值就本地暂停评论 24h，并私信报备一次。
+  // 不能因账本写失败影响已确认的发送，也不能跳过 recordVisibility（上面先记）。notify 走私信通道，不受评论熔断影响。
+  try {
+    const cdir = circuitDir ?? lifeStore().dir
+    const res = recordVisibilityLocally(cdir, { ...visibility, receipt: String(rpid) }, { threshold: lifeConfig(config().life).commentCircuitThreshold })
+    if (res.alert) console.log('[熔断] ' + circuitMessage(res.state))
+    if (res.noticeNeeded) {
+      try {
+        const notified = execFileSync(NODE_EXE,
+          [path.join(path.dirname(fileURLToPath(import.meta.url)), 'notify.mjs'), noticeText(res.state), '--title', '评论熔断'],
+          { encoding: 'utf8', timeout: 330000 })
+        if (notified) process.stdout.write(notified)
+        markNotice(cdir)
+      } catch (notifyErr) {
+        console.log('  [熔断报备] 私信报备失败：' + String(notifyErr.message).slice(0, 120) + '——熔断已生效，日志记下待人工告知')
+        try { markNotice(cdir) } catch {}
+      }
+    }
+  } catch (e) { console.log('[熔断记录] ' + String(e.message ?? e).slice(0, 160) + '；不影响已确认的发送') }
   // 自主 / 分享型 → **自动报备**（把 AGENTS 里的"约定"落到代码里；后端由 config.notify 决定）
   if ((AUTO || SHARE) && notifyEnabled(config(), 'commentReceipt')) {
     try {

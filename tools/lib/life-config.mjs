@@ -10,7 +10,7 @@ export const LIFE_DEFAULTS = {
   learnFromLikes: false,
   learningEnabled:true, formationWakeIntervalSec:21600, learningIntervalSec:300, learningLeaseSec:600, learningDailyJobs:24, learningMaxMemories:1000,
   hardMode: 'warn', hardScenes: ['public-comment'], hardMaxChars: 60, hardWarnAt: 40,
-  hardEmojiWarn: false, hardAtWarn: false, hardDisabledRules: [], commentVerifySeconds: 30,
+  hardEmojiWarn: false, hardAtWarn: false, hardDisabledRules: [], commentVerifySeconds: 30, commentCircuitThreshold: 2,
   corpusEnabled:true, corpusChars:1000, corpusExamples:3,
 }
 export function lifeConfig(input = {}) {
@@ -24,7 +24,7 @@ export function lifeConfig(input = {}) {
     ['duplicateHours',1,720],['memoryChars',500,20000],['recentEvents',1,100],
     ['retentionDays',7,365],['maxEvents',100,10000],['autonomyDaily',0,5],
     ['autonomyMinutes',1,30],['autonomyReads',1,30],['autonomyDelayMinutes',1,1440],
-    ['hardMaxChars',20,1000],['hardWarnAt',0,1000],['commentVerifySeconds',1,30],
+    ['hardMaxChars',20,1000],['hardWarnAt',0,1000],['commentVerifySeconds',1,30],['commentCircuitThreshold',1,10],
     ['corpusChars',300,4000],['corpusExamples',1,5],
   ]) {
     if (!Number.isInteger(c[key]) || c[key]<min || c[key]>max) throw Error('life.'+key+' 超出范围 '+min+'–'+max)
