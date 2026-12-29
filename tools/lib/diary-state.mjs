@@ -10,7 +10,8 @@ const uid=()=>crypto.randomUUID()
 const error=code=>{throw Object.assign(Error(code),{code})}
 const publicSource=e=>e.kind==='video-read'&&e.origin==='video'&&e.data?.subtitle===true||e.kind==='sent'&&['comment','dynamic'].includes(e.channel)&&e.origin==='tool'&&!!e.receipt
 const privateSource=e=>e.kind==='received'&&e.verifiedRole==='owner'||e.kind==='sent'&&e.channel==='dm'&&e.origin==='tool'&&!!e.receipt
-const init=s=>s.settings.diary??={version:1,cursors:{public:0,private:0},jobs:{},daily:{day:'',public:0,private:0}}
+export const initDiary=s=>s.settings.diary??={version:1,cursors:{public:0,private:0},jobs:{},daily:{day:'',public:0,private:0}}
+const init=initDiary
 export function attachDiary(api,cfg,{event,fullConfig}){
  const full=()=>typeof fullConfig==='function'?fullConfig():fullConfig??{}
  const enabled=s=>{const f=full();return cfg.enabled&&!cfg.paused&&!s.settings.paused&&f.life?.enabled!==false&&!f.life?.paused&&f.diary?.enabled!==false}
@@ -32,11 +33,18 @@ export function attachDiary(api,cfg,{event,fullConfig}){
    if(!enabled(api.read()))return {status:'disabled',paths}
    // 空闲 tick 不该每次把整段历史重新导出一遍：
    // 两个派生文件都在、且日记事件没有新增时，直接返回轻量结果。
-   const st=api.read(),d=init(st)
+   const st=api.read(),d=st.settings.diary??{version:1,cursors:{public:0,private:0},jobs:{},daily:{day:'',public:0,private:0}}
    const bothExist=fs.existsSync(paths.public)&&fs.existsSync(paths.private)
-   // 轻量路径：没有新提交（renderDirty 为假）且上次渲染成功、两个文件都在 → 直接跳过，不导出历史。
-   // 旧状态没有 renderDirty 字段 → 当作脏，渲染一次后置假。
-   if(bothExist&&d.lastRender?.ok&&d.renderDirty!==true)return {status:'skipped',paths,reason:'no-change'}
+   // 轻量路径：上次渲染成功后，账本里没有新增/变化的日记事件才跳过，不导出历史。
+   // 2026-12-29 修 dd8615：除 renderDirty 外，还比对当前状态里日记事件的条数与最新时间；
+   //   模型经 life diary 直接提交的补记不一定经过 diary-worker 置脏，只看标志会漏渲染。
+   //   旧状态没有 renderDirty 字段 → 当作脏，渲染一次后记录基线。
+   const liveDiary=st.events.filter(e=>e.kind==='diary')
+   const liveCount=liveDiary.length
+   const liveLatest=liveDiary.reduce((n,e)=>Math.max(n,Number(e.at)||0),0)
+   const baseline=d.lastRender
+   const baselineKnown=!!baseline?.ok&&Number.isFinite(baseline.liveCount)&&Number.isFinite(baseline.liveLatest)
+   if(bothExist&&baselineKnown&&d.renderDirty!==true&&liveCount===baseline.liveCount&&liveLatest===baseline.liveLatest)return {status:'skipped',paths,reason:'no-change'}
    const s=api.export()
    const all=[...s.events,...s.archiveContents.flatMap(a=>a.events)].filter(e=>e.kind==='diary')
    const latest=all.reduce((n,e)=>Math.max(n,Number(e.at)||0),0)
@@ -53,7 +61,8 @@ export function attachDiary(api,cfg,{event,fullConfig}){
     checkOperation();if(!enabled(api.read()))return {status:'disabled',paths}
     atomicWriteText(paths[scope], text)
    }
-   await api.tx(s2=>{const d2=init(s2);d2.lastRender={ok:true,count,latest,at:api.now()};d2.renderDirty=false})
+   // 基线记录在锁内、写文件之后从当前状态重取，避免渲染期间新提交的日记被误标为已渲染。
+   await api.tx(s2=>{const live=(s2.events??[]).filter(e=>e.kind==='diary'),liveLatestNow=live.reduce((n,e)=>Math.max(n,Number(e.at)||0),0);const d2=init(s2);d2.lastRender={ok:true,count,latest,liveCount:live.length,liveLatest:liveLatestNow,at:api.now()};d2.renderDirty=false})
    return {status:'rendered',paths}}finally{await release()}
   },
   prepareDiaryPush(eventId){return api.tx(s=>{
@@ -98,7 +107,7 @@ export function attachDiary(api,cfg,{event,fullConfig}){
      if(j.notBefore>at)continue
      if(j.attempt>=2){j.status='abandoned';d.cursors[scope]=Math.max(d.cursors[scope],j.throughSeq);continue}
     }else{
-     if((j&&at-j.createdAt<30*60000)||dailyLimitReached)continue
+     if((j&&at-j.createdAt<30*1000)||dailyLimitReached)continue
      const sources=s.events.filter(e=>e.seq>d.cursors[scope]&&e.at>=at-DAY&&e.at<=at-120000&&(scope==='public'?publicSource(e):privateSource(e))).sort((a,b)=>a.seq-b.seq).slice(0,16)
      if(!sources.length)continue
      j={id:uid(),scope,status:'queued',createdAt:at,attempt:0,throughSeq:sources.at(-1).seq,sources:sources.map(e=>({id:e.id,kind:e.kind,at:e.at,text:String(e.text).slice(0,1200),channel:e.channel??'',target:e.target??'',materialOnly:e.kind==='video-read'}))};d.jobs[scope]=j

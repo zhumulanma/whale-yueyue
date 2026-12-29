@@ -1,4 +1,4 @@
-import {attachDiary,validateDiary} from './diary-state.mjs'
+import {attachDiary,validateDiary,initDiary} from './diary-state.mjs'
 import {captureSessionBoundary,sessionBoundaryChanged} from './session-boundary.mjs'
 import {attachAffect,ensureAffect,shareSilence,syncAffect,affectSendCheck,bindAffectSend,affectDispatched,affectSettled} from './affect-state.mjs'
 import {validateAffect,affectContext} from './affect-engine.mjs'
@@ -250,7 +250,9 @@ export function createLifeStore({dshHome=DSH_HOME,account='',owner='',ownerName=
       const result=await tx(s=>{
         if(kind==='diary'&&data.data?.visibility==='public'&&(data.data?.sourceIds??[]).some(id=>{const e=s.events.find(e=>e.id===id);return !e||!visible(e,'public')}))throw Error('公开日记不能引用私人来源')
         if(dedupKey){const old=api.search(dedupKey,{archives:true,limit:100}).find(e=>e.key===dedupKey);if(old)return old}
-        return event(s,kind,{text:str(data.text,12000),target:str(data.target,256),origin:str(data.origin||'model',40),actor:str(data.actor,64),key:str(dedupKey,256),data:data.data??null})
+        const e=event(s,kind,{text:str(data.text,12000),target:str(data.target,256),origin:str(data.origin||'model',40),actor:str(data.actor,64),key:str(dedupKey,256),data:data.data??null})
+        if(kind==='diary')initDiary(s).renderDirty=true
+        return e
       })
       if(kind==='diary'){try{await api.renderDiary()}catch(e){return {...result,diaryRender:{status:'failed',code:'DIARY_RENDER_FAILED'}}}}
       return result
