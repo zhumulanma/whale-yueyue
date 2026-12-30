@@ -241,7 +241,7 @@ node tools/bili.mjs shelf drop <itemId>
 
 - 由**后台日记工作器**从真实来源生成（公开来源与私人来源分开）
 - 两个 Markdown 是**从已提交日记事件派生的视图**，可随时重建（`life diary-render`）
-- 私人日记取消每日篇数上限，保留 30 分钟冷却与来源防抖；公开日记维持每日 4 篇上限
+- 私人日记取消每日篇数上限，保留 30 秒冷却与来源防抖；公开日记维持每日 4 篇上限
 - **单向只读记忆回响**：日记与 debrief 通过 `tools/lib/memory-echo.mjs` 从既有记忆的 recall 段读取最多 3 条、每条最多 200 字的材料，不写事件、不改状态；debrief 可用 `--scene private-reply|public-recommendation` 选择回响场景，默认公开。日记仍不进入 `learningKinds`，不会回灌为长期记忆
 - 日记统一从两个 Markdown 文件或插件页「她的足迹 / 窗台」查看，不再提供私信推送开关；私人日记永不主动推送。旧配置残留 `diary.push` 时，保存设置不会报错，也不会破坏其他字段
 
